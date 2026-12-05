@@ -1,6 +1,6 @@
 'use strict';
 /* Учёт ремонта — офлайн-приложение (PWA). Все данные хранятся в IndexedDB на устройстве. */
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 
 /* ---------- утилиты ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -38,10 +38,25 @@ const STICKERS = [
   { g: 'Прочее', list: [['🚚', 'Доставка'], ['🏋️', 'Подъём / грузчики'], ['🗑️', 'Вывоз мусора'], ['🛒', 'Покупки'], ['🧾', 'Чек'], ['📄', 'Документы'], ['🚕', 'Транспорт'], ['🍽️', 'Еда бригаде'], ['💰', 'Прочие расходы'], ['🏠', 'Квартира'], ['🏡', 'Дом']] }
 ];
 
-const KIND = { mat: 'Материалы', rough: 'Черновые работы', eng: 'Инженерные работы', finish: 'Чистовые работы', other: 'Прочее' };
-const KIND_ICON = { mat: '🧱', rough: '👷', eng: '⚡', finish: '🎨', other: '📦' };
-const KINDS = Object.keys(KIND);
-const kindOf = c => (c && KIND[c.kind]) ? c.kind : 'other';
+// Разделы (группы категорий). Пользователь может добавлять, переименовывать и удалять свои.
+const DEFAULT_SECTIONS = [
+  { id: 'mat', name: 'Материалы', icon: '🧱' }, { id: 'rough', name: 'Черновые работы', icon: '👷' },
+  { id: 'eng', name: 'Инженерные работы', icon: '⚡' }, { id: 'finish', name: 'Чистовые работы', icon: '🎨' },
+  { id: 'other', name: 'Прочее', icon: '📦' }
+];
+const DEFAULT_KIND = Object.fromEntries(DEFAULT_SECTIONS.map(x => [x.id, x.name]));
+const secIds = () => S.sections.map(x => x.id);
+const secOf = id => S.sections.find(x => x.id === id);
+const secName = id => secOf(id)?.name || 'Прочее';
+const secIcon = id => secOf(id)?.icon || '📦';
+const kindOf = c => (c && secOf(c.kind)) ? c.kind : 'other';
+const saveSections = () => DB.put('meta', { id: 'sections', v: S.sections });
+async function loadSections() {
+  const r = await DB.get('meta', 'sections');
+  S.sections = r?.v?.length ? r.v : DEFAULT_SECTIONS.map(x => ({ ...x }));
+  if (!secOf('other')) S.sections.push({ ...DEFAULT_SECTIONS[4] });
+  if (!r) await saveSections();
+}
 const DEFAULT_CATS = [
   ['Цемент и смеси', '🪨', 'mat'], ['Кирпич и блоки', '🧱', 'mat'], ['Гипсокартон и профиль', '⬜', 'mat'],
   ['Шпаклёвка и штукатурка', '🪣', 'mat'], ['Краска и обои', '🎨', 'mat'], ['Пол: ламинат, плитка', '🟫', 'mat'],
@@ -91,7 +106,7 @@ async function migrateCategories() {
     const m = CAT_MIGRATE[c.name];
     if (c.name === 'Черновые работы' && !items.some(i => i.categoryId === c.id)) { await DB.del('categories', c.id); continue; }
     if (m) { if (m[0]) c.name = m[0]; c.kind = m[1]; }
-    else if (!KIND[c.kind]) c.kind = 'other';
+    else if (!DEFAULT_KIND[c.kind]) c.kind = 'other';
     await DB.put('categories', c);
   }
   const left = (await DB.all('categories'));
@@ -134,7 +149,7 @@ const DB = {
 };
 
 /* ---------- состояние ---------- */
-const S = { projects: [], items: [], categories: [], stickers: [], settings: { currency: '₽' }, route: { name: 'projects' }, filter: null, search: '', tab: 'list' };
+const S = { projects: [], items: [], categories: [], stickers: [], settings: { currency: '₽' }, sections: [], route: { name: 'projects' }, filter: null, search: '', tab: 'list' };
 const catOf = i => S.categories.find(c => c.id === i.categoryId);
 const catKey = i => catOf(i) ? i.categoryId : 'none';
 const projItems = p => S.items.filter(i => i.projectId === p.id)
@@ -416,7 +431,7 @@ function projSummaryHTML(p) {
     const s = `<circle r="15.915" cx="21" cy="21" fill="none" stroke="${PALETTE[ix % PALETTE.length]}" stroke-width="7" stroke-dasharray="${len} ${100 - len}" stroke-dashoffset="${25 - acc}"/>`;
     acc += pct; return s;
   }).join('') : '';
-  const kinds = Object.fromEntries(KINDS.map(k => [k, 0]));
+  const kinds = Object.fromEntries(secIds().map(k => [k, 0]));
   it.forEach(i => { kinds[kindOf(catOf(i))] += i.sum || 0; });
   const pctTxt = v => { const x = total ? v / total * 100 : 0; return (x > 0 && x < 1 ? '<1' : Math.round(x)) + '%'; };
   // бюджет — по всему проекту, не по периоду
@@ -427,7 +442,8 @@ function projSummaryHTML(p) {
     <div class="kv"><span>${over ? 'Перерасход' : 'Осталось'}</span><b class="${over ? 'danger' : 'ok'}">${money(Math.abs(p.budget - allTotal))}</b></div></div>` : '';
   const files = it.reduce((s, i) => s + (i.files || []).length, 0);
   return `<div class="card donut-card"><svg viewBox="0 0 42 42" class="donut">${segs}</svg>
-      <div class="donut-c"><b>${money(total)}</b><small>${it.length} ${plural(it.length, 'запись', 'записи', 'записей')}</small></div></div>
+      <div class="donut-c"><b>${money(total)}</b>${p.area > 0 ? `<span class="per-m2">${money(total / p.area)} <small>за 1 м²</small></span>` : ''}<small>${it.length} ${plural(it.length, 'запись', 'записи', 'записей')}</small></div></div>
+    ${p.area > 0 ? '' : `<button class="area-hint" data-act="editProject">📐 Укажите площадь квартиры — приложение посчитает цену за 1 м²</button>`}
     ${rows.map(([k, o], ix) => {
       const c = S.categories.find(x => x.id === k);
       const col = PALETTE[ix % PALETTE.length];
@@ -438,8 +454,8 @@ function projSummaryHTML(p) {
     }).join('')}
     <div class="sec-title">По разделам</div>
     <div class="card pad">
-      ${KINDS.filter(k => kinds[k]).map(k => `<div class="kv"><span>${KIND_ICON[k]} ${KIND[k]}</span><span><span class="muted small">${pctTxt(kinds[k])}</span>&nbsp; <b>${money(kinds[k])}</b></span></div>`).join('')}
-      ${p.area > 0 && S.period.mode === 'all' ? `<div class="kv"><span>📐 На 1 м²</span><b>${money(total / p.area)}</b></div>` : ''}
+      ${secIds().filter(k => kinds[k]).map(k => `<div class="kv"><span>${icon(secIcon(k))} ${esc(secName(k))}</span><span><span class="muted small">${pctTxt(kinds[k])}</span>&nbsp; <b>${money(kinds[k])}</b></span></div>`).join('')}
+      ${p.area > 0 ? `<div class="kv"><span>📐 Площадь</span><b>${fmtNum(p.area)} м²</b></div>` : ''}
       ${files ? `<div class="kv"><span>📎 Прикреплено файлов</span><b>${files}</b></div>` : ''}
     </div>
     ${budget}`;
@@ -451,10 +467,16 @@ function viewSettings() {
     <div class="sec-title">Валюта</div>
     <div class="group"><div class="g-row"><span class="grow">Знак валюты</span>
       <select id="cur" class="mini-select">${CURRENCIES.map(c => `<option value="${esc(c)}" ${c === S.settings.currency ? 'selected' : ''}>${c || 'без знака'}</option>`).join('')}</select></div></div>
+    <div class="sec-title">Разделы</div>
+    <div class="group">${S.sections.map(x => {
+      const n = S.categories.filter(c => kindOf(c) === x.id).length;
+      return `<button class="g-row" data-act="editSec" data-id="${x.id}">${icon(x.icon)}<span class="grow">${esc(x.name)}</span><span class="muted small">${n}</span><span class="chev">›</span></button>`;
+    }).join('')}</div>
+    <button class="btn-sec wide" data-act="addSec">＋ Добавить раздел</button>
     <div class="sec-title">Категории</div>
-    ${KINDS.map(k => {
+    ${secIds().map(k => {
       const cs = S.categories.filter(c => kindOf(c) === k);
-      return `<div class="sub-title">${KIND[k]}</div><div class="group">${cs.map(c => `<button class="g-row" data-act="editCat" data-id="${c.id}">${icon(c.icon)}<span class="grow">${esc(c.name)}</span><span class="chev">›</span></button>`).join('') || '<div class="g-row muted">Нет категорий</div>'}</div>`;
+      return `<div class="sub-title">${icon(secIcon(k), 'ic sub-ic')} ${esc(secName(k))}</div><div class="group">${cs.map(c => `<button class="g-row" data-act="editCat" data-id="${c.id}">${icon(c.icon)}<span class="grow">${esc(c.name)}</span><span class="chev">›</span></button>`).join('') || '<div class="g-row muted">Нет категорий</div>'}</div>`;
     }).join('')}
     <button class="btn-sec wide" data-act="addCat">＋ Добавить категорию</button>
     <div class="sec-title">Стикеры</div>
@@ -507,6 +529,9 @@ const APP_ACTS = {
   },
   editCat: el => openCatForm(S.categories.find(c => c.id === el.dataset.id)),
   addCat: () => openCatForm(null),
+  editSec: el => openSectionForm(secOf(el.dataset.id)),
+  addSec: () => openSectionForm(null),
+  editProject: () => openProjectForm(curProject()),
   manageStickers: () => openStickerPicker(null, { title: 'Мои стикеры' }),
   backup: () => makeBackup()
 };
@@ -648,10 +673,10 @@ async function openItemForm(pid, item) {
   const drawIcon = () => { $('#f-icon', m).innerHTML = f.icon ? icon(f.icon) : '<span class="ic" style="font-size:22px;color:var(--accent)">＋</span>'; };
   const drawCats = () => {
     let html = '';
-    for (const k of KINDS) {
+    for (const k of secIds()) {
       const cs = S.categories.filter(c => kindOf(c) === k);
       if (!cs.length) continue;
-      html += `<div class="cat-kind">${KIND[k]}</div>` + cs.map(c => `<button class="cat ${f.categoryId === c.id ? 'on' : ''}" data-act="cat" data-id="${c.id}">${icon(c.icon)}${esc(c.name)}</button>`).join('');
+      html += `<div class="cat-kind">${esc(secName(k))}</div>` + cs.map(c => `<button class="cat ${f.categoryId === c.id ? 'on' : ''}" data-act="cat" data-id="${c.id}">${icon(c.icon)}${esc(c.name)}</button>`).join('');
     }
     html += `<div class="cat-kind"></div><button class="cat add" data-act="newCat">＋ Своя категория</button>`;
     $('#f-cats', m).innerHTML = html;
@@ -806,14 +831,21 @@ function openCatForm(cat, onSaved) {
     <div class="sheet-body">
       <button class="sticker-btn big" data-act="icon" id="cf-icon">${icon(f.icon)}</button>
       <div class="fld"><label>Название</label><input id="cf-name" placeholder="Напр.: Натяжные потолки" autocomplete="off"></div>
-      <div class="fld"><span class="lbl">Раздел</span><div class="group" id="cf-kind">${KINDS.map(k => `<button class="g-row" data-act="kind" data-k="${k}"><span class="ic">${KIND_ICON[k]}</span><span class="grow">${KIND[k]}</span><span class="chk">${kindOf(f) === k ? '✓' : ''}</span></button>`).join('')}</div></div>
+      <div class="fld"><span class="lbl">Раздел</span><div class="group" id="cf-kind"></div></div>
       ${!isNew ? '<button class="btn-danger" data-act="del">Удалить категорию</button><p class="note">Записи из удалённой категории останутся, но будут «Без категории».</p>' : ''}
     </div>`, 'full');
   $('#cf-name', m).value = f.name;
+  if (!secOf(f.kind)) f.kind = 'other';
+  const drawKinds = () => {
+    $('#cf-kind', m).innerHTML = S.sections.map(x => `<button class="g-row" data-act="kind" data-k="${x.id}">${icon(x.icon)}<span class="grow">${esc(x.name)}</span><span class="chk">${f.kind === x.id ? '✓' : ''}</span></button>`).join('')
+      + '<button class="g-row" data-act="newSec"><span class="ic" style="color:var(--accent)">＋</span><span class="grow" style="color:var(--accent)">Новый раздел</span></button>';
+  };
+  drawKinds();
   bindActs(m, {
+    newSec: () => openSectionForm(null, x => { f.kind = x.id; drawKinds(); }),
     cancel: () => closeModal(m),
     icon: () => openStickerPicker((ref, label) => { f.icon = ref; $('#cf-icon', m).innerHTML = icon(ref); if (!$('#cf-name', m).value.trim() && label) $('#cf-name', m).value = label; }),
-    kind: el => { f.kind = el.dataset.k; $$('#cf-kind button', m).forEach(b => { $('.chk', b).textContent = b.dataset.k === f.kind ? '✓' : ''; }); },
+    kind: el => { f.kind = el.dataset.k; $$('#cf-kind [data-act=kind]', m).forEach(b => { $('.chk', b).textContent = b.dataset.k === f.kind ? '✓' : ''; }); },
     del: async () => {
       if (!confirm(`Удалить категорию «${f.name}»?`)) return;
       await DB.del('categories', f.id); await reload(); closeModal(m); render();
@@ -826,6 +858,40 @@ function openCatForm(cat, onSaved) {
     }
   });
   if (isNew) setTimeout(() => $('#cf-name', m).focus(), 300);
+}
+
+/* ---------- разделы ---------- */
+function openSectionForm(sec, onSaved) {
+  const isNew = !sec;
+  const f = sec ? { ...sec } : { id: uid(), name: '', icon: '📁' };
+  const nCats = isNew ? 0 : S.categories.filter(c => kindOf(c) === f.id).length;
+  const m = openModal(`<div class="sheet-head"><button class="link" data-act="cancel">Отмена</button><b>${isNew ? 'Новый раздел' : 'Раздел'}</b><button class="link strong" data-act="save">Готово</button></div>
+    <div class="sheet-body">
+      <button class="sticker-btn big" data-act="icon" id="sf-icon">${icon(f.icon)}</button>
+      <div class="fld"><label>Название раздела</label><input id="sf-name" placeholder="Напр.: Кухня, Балкон, Мебель" autocomplete="off"></div>
+      <p class="note" style="margin:0 4px 14px">Раздел объединяет несколько категорий. В «Итогах» видно, сколько ушло на каждый раздел.</p>
+      ${!isNew && f.id !== 'other' ? `<button class="btn-danger" data-act="del">Удалить раздел</button>${nCats ? `<p class="note">Категории этого раздела (${nCats}) не удалятся — они перейдут в «${esc(secName('other'))}».</p>` : ''}` : ''}
+    </div>`, 'full');
+  $('#sf-name', m).value = f.name;
+  bindActs(m, {
+    cancel: () => closeModal(m),
+    icon: () => openStickerPicker((ref, label) => { f.icon = ref; $('#sf-icon', m).innerHTML = icon(ref); if (!$('#sf-name', m).value.trim() && label) $('#sf-name', m).value = label; }),
+    del: async () => {
+      if (!confirm(`Удалить раздел «${f.name}»?`)) return;
+      for (const c of S.categories.filter(c => kindOf(c) === f.id)) { c.kind = 'other'; await DB.put('categories', c); }
+      S.sections = S.sections.filter(x => x.id !== f.id);
+      await saveSections(); await reload(); closeModal(m); render();
+    },
+    save: async () => {
+      f.name = $('#sf-name', m).value.trim();
+      if (!f.name) { toast('Введите название'); return; }
+      const i = S.sections.findIndex(x => x.id === f.id);
+      if (i >= 0) S.sections[i] = f; else S.sections.push(f);
+      await saveSections(); closeModal(m);
+      if (onSaved) onSaved(f); else render();
+    }
+  });
+  if (isNew) setTimeout(() => $('#sf-name', m).focus(), 300);
 }
 
 /* ---------- выбор стикера ---------- */
@@ -919,7 +985,7 @@ function exportCSV(p) {
   const its = projItems(p).slice().reverse();
   const n = v => v == null || v === '' ? '' : String(round2(v)).replace('.', ',');
   const rows = [['Дата', 'Наименование', 'Категория', 'Тип', 'Количество', 'Ед.', 'Цена за ед.', 'Сумма', 'Комментарий', 'Вложений']];
-  its.forEach(i => { const c = catOf(i); rows.push([fmtDate(i.date), i.name, c?.name || '', KIND[kindOf(c)], n(i.qty), i.unit || '', n(i.price), n(i.sum || 0), i.comment || '', (i.files || []).length || '']); });
+  its.forEach(i => { const c = catOf(i); rows.push([fmtDate(i.date), i.name, c?.name || '', secName(kindOf(c)), n(i.qty), i.unit || '', n(i.price), n(i.sum || 0), i.comment || '', (i.files || []).length || '']); });
   rows.push([]);
   rows.push(['', 'ИТОГО', '', '', '', '', '', n(sumOf(its)), S.settings.currency, '']);
   const csv = '﻿' + rows.map(r => r.map(v => { v = String(v ?? ''); return /[;"\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(';')).join('\r\n');
@@ -933,7 +999,7 @@ function bufToDataURL(buf, type) {
 async function makeBackup() {
   toast('Готовлю копию…');
   const files = await DB.all('files');
-  const head = { app: 'remont-uchet', format: 1, version: APP_VERSION, exported: new Date().toISOString(), settings: S.settings, projects: S.projects, items: S.items, categories: S.categories, stickers: S.stickers };
+  const head = { app: 'remont-uchet', format: 1, version: APP_VERSION, exported: new Date().toISOString(), settings: S.settings, sections: S.sections, projects: S.projects, items: S.items, categories: S.categories, stickers: S.stickers };
   const parts = [JSON.stringify(head).slice(0, -1), ',"files":['];
   for (let i = 0; i < files.length; i++) {
     const { data, ...meta } = files[i];
@@ -956,6 +1022,10 @@ async function restoreBackup(file) {
       const buf = await (await fetch(fm.data)).arrayBuffer();
       await DB.put('files', { ...fm, data: buf });
     }
+    if (Array.isArray(data.sections)) {
+      for (const x of data.sections) { const i = S.sections.findIndex(y => y.id === x.id); if (i >= 0) S.sections[i] = x; else S.sections.push(x); }
+      await saveSections();
+    }
     if (data.settings) { S.settings = Object.assign(S.settings, data.settings); await saveSettings(); }
     await DB.put('meta', { id: 'seeded', v: 1 });
     if ((data.categories || []).some(c => c.kind === 'work')) { await DB.put('meta', { id: 'catsVer', v: 1 }); await migrateCategories(); }
@@ -973,6 +1043,7 @@ async function init() {
     await DB.put('meta', { id: 'seeded', v: 1 });
   }
   await migrateCategories();
+  await loadSections();
   const st = await DB.get('meta', 'settings');
   if (st) Object.assign(S.settings, st.v);
   await reload();

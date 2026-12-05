@@ -249,3 +249,9 @@ select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/
 .cs-pct{color:var(--text);font-weight:600}
 .cs-sum{text-align:right;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
 .chk{color:var(--accent);font-weight:700;font-size:18px}
+
+/* Цена за 1 м² на круговом графике */
+.per-m2{color:var(--accent);font-weight:700;font-size:16px;margin:2px 0 3px}
+.per-m2 small{color:var(--accent);font-weight:500;font-size:12px}
+.area-hint{display:block;width:100%;text-align:center;font-size:14px;color:var(--accent);background:var(--accent-soft);border-radius:12px;padding:10px 12px;margin:-2px 0 10px}
+.sub-ic{font-size:15px}.sub-title .ic-img{width:16px;height:16px}
