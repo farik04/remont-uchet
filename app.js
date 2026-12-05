@@ -1,6 +1,6 @@
 'use strict';
 /* Учёт ремонта — офлайн-приложение (PWA). Все данные хранятся в IndexedDB на устройстве. */
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 
 /* ---------- утилиты ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -420,7 +420,7 @@ function projSummaryHTML(p) {
   const it = periodItems(p);
   const total = sumOf(it);
   if (!it.length) return `<div class="card donut-card"><svg viewBox="0 0 42 42" class="donut"><circle r="15.915" cx="21" cy="21" fill="none" stroke="var(--chip)" stroke-width="7"/></svg>
-    <div class="donut-c"><span class="donut-empty">${emptyPeriodText()}</span></div></div>`;
+    <div class="donut-info"><span class="di-empty">${emptyPeriodText()}</span></div></div>`;
   const by = new Map();
   it.forEach(i => { const k = catKey(i); const o = by.get(k) || { sum: 0, n: 0 }; o.sum += i.sum || 0; o.n++; by.set(k, o); });
   const rows = [...by.entries()].sort((a, b) => b[1].sum - a[1].sum);
@@ -441,8 +441,13 @@ function projSummaryHTML(p) {
     <div class="kv"><span>Потрачено всего</span><b>${money(allTotal)}</b></div>
     <div class="kv"><span>${over ? 'Перерасход' : 'Осталось'}</span><b class="${over ? 'danger' : 'ok'}">${money(Math.abs(p.budget - allTotal))}</b></div></div>` : '';
   const files = it.reduce((s, i) => s + (i.files || []).length, 0);
+  const spentLbl = { all: 'Всего потрачено', day: 'Потрачено за день', week: 'Потрачено за неделю', month: 'Потрачено за месяц', year: 'Потрачено за год' }[S.period.mode] || 'Потрачено за период';
   return `<div class="card donut-card"><svg viewBox="0 0 42 42" class="donut">${segs}</svg>
-      <div class="donut-c"><b>${money(total)}</b>${p.area > 0 ? `<span class="per-m2">${money(total / p.area)} <small>за 1 м²</small></span>` : ''}<small>${it.length} ${plural(it.length, 'запись', 'записи', 'записей')}</small></div></div>
+      <div class="donut-info">
+        <span class="di-lbl">${spentLbl}</span><b class="di-total">${money(total)}</b>
+        ${p.area > 0 ? `<span class="di-lbl">За 1 м²</span><b class="di-m2">${money(Math.round(total / p.area))}</b>` : ''}
+        <span class="di-cnt">${it.length} ${plural(it.length, 'запись', 'записи', 'записей')}</span>
+      </div></div>
     ${p.area > 0 ? '' : `<button class="area-hint" data-act="editProject">📐 Укажите площадь квартиры — приложение посчитает цену за 1 м²</button>`}
     ${rows.map(([k, o], ix) => {
       const c = S.categories.find(x => x.id === k);
