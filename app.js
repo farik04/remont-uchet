@@ -1,6 +1,6 @@
 'use strict';
 /* Учёт ремонта — офлайн-приложение (PWA). Все данные хранятся в IndexedDB на устройстве. */
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.0';
 
 /* ---------- утилиты ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -461,7 +461,7 @@ function projSummaryHTML(p) {
     }).join('')}
     <div class="sec-title">По разделам</div>
     <div class="card pad">
-      ${secIds().filter(k => kinds[k]).map(k => `<div class="kv"><span>${icon(secIcon(k))} ${esc(secName(k))}</span><span><span class="muted small">${pctTxt(kinds[k])}</span>&nbsp; <b>${money(kinds[k])}</b></span></div>`).join('')}
+      ${secIds().filter(k => it.some(i => kindOf(catOf(i)) === k)).map(k => `<button class="kv kv-btn" data-act="secDrill" data-id="${k}"><span>${icon(secIcon(k))} ${esc(secName(k))}</span><span class="kv-r"><span class="muted small">${pctTxt(kinds[k])}</span>&nbsp; <b>${money(kinds[k])}</b><span class="chev">›</span></span></button>`).join('')}
       ${p.area > 0 ? `<div class="kv"><span>📐 Площадь</span><b>${fmtNum(p.area)} м²</b></div>` : ''}
       ${files ? `<div class="kv"><span>📎 Прикреплено файлов</span><b>${files}</b></div>` : ''}
     </div>
@@ -530,6 +530,7 @@ const APP_ACTS = {
   },
   perShift: el => doShift(+el.dataset.d),
   perPick: () => S.period.mode === 'year' ? pickYear() : openRangeForm(null),
+  secDrill: el => openSectionItems(curProject(), el.dataset.id),
   catDrill: el => { S.filter = el.dataset.id; S.search = ''; S.tab = 'list'; render(); window.scrollTo(0, 0); },
   projectMenu: () => {
     const p = curProject();
@@ -871,6 +872,40 @@ function openCatForm(cat, onSaved) {
     }
   });
   if (isNew) setTimeout(() => $('#cf-name', m).focus(), 300);
+}
+
+/* ---------- окно «Расходы раздела» ---------- */
+function openSectionItems(p, secId) {
+  const m = openModal(`<div class="sheet-head"><button class="link" data-act="close">‹ Итоги</button><b class="ellipsis">${icon(secIcon(secId), 'ic sub-ic')} ${esc(secName(secId))}</b><span></span></div>
+    <div class="sheet-body" id="sd-body"></div>`, 'full');
+  const draw = () => {
+    const body = $('#sd-body', m); if (!body) return;
+    const all = periodItems(p);
+    const it = all.filter(i => kindOf(catOf(i)) === secId);
+    const total = sumOf(it), pTotal = sumOf(all);
+    const pct = pTotal ? Math.round(total / pTotal * 100) : 0;
+    const groups = new Map();
+    it.forEach(i => { const k = catKey(i); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); });
+    const ordered = [...groups.entries()].sort((a, b) => sumOf(b[1]) - sumOf(a[1]));
+    body.innerHTML = `<div class="card pad sd-head">
+        <div class="kv"><span class="muted">${S.period.mode === 'all' ? 'Всего по разделу' : 'За период: ' + esc(periodLabel())}</span></div>
+        <div class="sd-total">${money(total)}</div>
+        <div class="kv"><span class="muted">Доля от всех расходов</span><b>${pct}%</b></div>
+        <div class="kv"><span class="muted">Записей</span><b>${it.length}</b></div>
+        ${p.area > 0 ? `<div class="kv"><span class="muted">За 1 м²</span><b>${money(Math.round(total / p.area))}</b></div>` : ''}
+      </div>` + (it.length ? ordered.map(([k, list]) => {
+        const c = S.categories.find(x => x.id === k);
+        return `<div class="sd-cat"><span>${icon(c ? c.icon : '❔', 'ic sub-ic')} ${esc(c ? c.name : 'Без категории')}</span><b>${money(sumOf(list))}</b></div>
+          <div class="table">${list.map(rowHTML).join('')}</div>`;
+      }).join('') : '<div class="empty small"><p class="muted">В этом разделе нет расходов за выбранный период</p></div>');
+  };
+  draw();
+  document.addEventListener('catsChanged', draw);
+  m._onClose = () => document.removeEventListener('catsChanged', draw);
+  bindActs(m, {
+    close: () => closeModal(m),
+    editItem: el => { const x = S.items.find(i => i.id === el.dataset.id); if (x) openItemForm(x.projectId, x); }
+  });
 }
 
 /* ---------- окно «Категории и разделы» ---------- */

@@ -1,5 +1,5 @@
 // Офлайн-кэш приложения. При изменении файлов увеличивайте версию.
-const CACHE = 'remont-v1.4.0';
+const CACHE = 'remont-v1.5.0';
 const ASSETS = [
   './',
   './index.html',

@@ -266,3 +266,15 @@ select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/
 .di-cnt{font-size:15px;color:var(--muted)}
 .di-empty{font-size:17px;color:var(--muted);line-height:1.35}
 @media (max-width:350px){.di-total{font-size:21px}.di-m2{font-size:17px}.donut-card{gap:12px;padding:14px}}
+
+/* Окно «Расходы раздела» */
+.kv-btn{width:100%;align-items:center;padding:8px 0;border-top:.5px solid var(--line)}
+.kv-btn:first-child{border-top:0}
+.kv-btn:active{opacity:.6}
+.kv-r{display:flex;align-items:center;white-space:nowrap}
+.kv-r .chev{margin-left:6px;font-size:20px}
+.sd-head{margin-bottom:6px}
+.sd-total{font-size:28px;font-weight:700;color:var(--accent);margin:2px 0 8px;font-variant-numeric:tabular-nums}
+.sd-cat{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:18px 6px 0;font-weight:600;font-size:15px}
+.sd-cat b{white-space:nowrap}
+.sheet-head .ellipsis{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
