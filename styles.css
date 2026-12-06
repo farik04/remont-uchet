@@ -296,3 +296,16 @@ select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/
 .cat.dragging{opacity:.25}
 .cat-ghost{position:fixed;z-index:500;pointer-events:none;margin:0!important;animation:none!important;transform:scale(1.08)!important;box-shadow:0 8px 24px rgba(0,0,0,.3);opacity:.95;display:flex;align-items:center;gap:6px;padding:7px 11px;border-radius:18px;background:var(--card);color:var(--text);font-size:14px;white-space:nowrap}
 .cat-ghost .cat-x{display:none}
+
+/* Чертёжный план (v1.7) */
+#pl-list{margin-top:12px}
+.plan-card{background:var(--card);border-radius:14px;overflow:hidden;margin-bottom:12px}
+.plan-prev{display:block;width:100%;aspect-ratio:4/3;background:#fff;overflow:hidden}
+.plan-prev img{width:100%;height:100%;object-fit:contain;display:block}
+.plan-file{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:64px;background:var(--chip)}
+.plan-file span{font-size:14px;font-weight:700;color:var(--accent)}
+.plan-meta{display:flex;align-items:center;gap:8px;padding:10px 8px 10px 14px}
+.plan-meta .nm{white-space:normal;font-size:16px}
+.viewer-body{overflow:hidden}
+.viewer-body img{will-change:transform}
+.viewer-pdf{width:100%;height:100%;border:0;background:#fff;border-radius:6px}

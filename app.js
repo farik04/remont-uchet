@@ -1,6 +1,6 @@
 'use strict';
 /* Учёт ремонта — офлайн-приложение (PWA). Все данные хранятся в IndexedDB на устройстве. */
-const APP_VERSION = '1.6.1';
+const APP_VERSION = '1.7.0';
 
 /* ---------- утилиты ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -532,9 +532,11 @@ const APP_ACTS = {
   perPick: () => S.period.mode === 'year' ? pickYear() : openRangeForm(null),
   secDrill: el => openSectionItems(curProject(), el.dataset.id),
   catDrill: el => { S.filter = el.dataset.id; S.search = ''; S.tab = 'list'; render(); window.scrollTo(0, 0); },
-  projectMenu: () => {
+  projectMenu: async () => {
     const p = curProject();
+    const nPlans = (await planFiles(p.id)).length;
     actionSheet(p.name, [
+      { label: `📐 Чертёжный план${nPlans ? ` (${nPlans})` : ''}`, fn: () => openPlans(p) },
       { label: '✏️ Изменить проект', fn: () => openProjectForm(p) },
       { label: '🗂 Категории и разделы', fn: () => openCatsManager() },
       { label: '📊 Выгрузить в Excel (CSV)', fn: () => exportCSV(p) },
@@ -630,6 +632,7 @@ async function deleteProject(p) {
   const its = S.items.filter(i => i.projectId === p.id);
   if (!confirm(`Удалить «${p.name}» и все записи (${its.length}) вместе с чеками и файлами? Это нельзя отменить.`)) return;
   for (const i of its) { for (const fid of i.files || []) await DB.del('files', fid); await DB.del('items', i.id); }
+  for (const pf of await planFiles(p.id)) await DB.del('files', pf.id);
   await DB.del('projects', p.id);
   await reload();
   go('#/');
@@ -816,9 +819,63 @@ async function compressImage(file, max = 2400, q = 0.85) {
 function openViewer(a, url) {
   const isImg = a.type.startsWith('image/');
   const m = openModal(`<div class="viewer-head"><button class="link" data-act="close">Закрыть</button><span class="small" style="opacity:.7">${esc(fmtSize(a.size || a.data.byteLength))}</span></div>
-    <div class="viewer-body">${isImg ? `<img src="${url}" alt="">` : `<div class="viewer-file"><div class="big">📄</div><p>${esc(a.name)}</p><p class="small">Нажмите «Открыть / сохранить», чтобы посмотреть файл в нужной программе (Файлы, Excel, Word, PDF) или переслать его.</p></div>`}</div>
+    <div class="viewer-body">${isImg ? `<img src="${url}" alt="">` : isPdf(a) ? `<iframe class="viewer-pdf" src="${url}" title="${esc(a.name)}"></iframe>` : `<div class="viewer-file"><div class="big">📄</div><p>${esc(a.name)}</p><p class="small">Нажмите «Открыть / сохранить», чтобы посмотреть файл в нужной программе (Файлы, Excel, Word, PDF) или переслать его.</p></div>`}</div>
     <div class="viewer-foot"><button data-act="share">${ICONS.share.replace('<svg', '<svg style="width:18px;height:18px;vertical-align:-3px"')} Открыть / сохранить</button></div>`, 'viewer');
   bindActs(m, { close: () => closeModal(m), share: () => shareFile(new File([a.data], a.name, { type: a.type })) });
+  if (isImg) enableZoom($('.viewer-body img', m), $('.viewer-body', m));
+}
+
+const isPdf = a => /pdf/i.test(a.type) || /\.pdf$/i.test(a.name);
+
+// Увеличение двумя пальцами, перетаскивание и двойной тап (как в «Фото»)
+function enableZoom(img, box) {
+  if (!img || !box) return;
+  let s = 1, x = 0, y = 0, start = null, lastTap = 0;
+  const pts = new Map();
+  img.style.transformOrigin = 'center center';
+  box.style.touchAction = 'none';
+  const apply = (anim) => { img.style.transition = anim ? 'transform .2s' : ''; img.style.transform = `translate(${x}px,${y}px) scale(${s})`; };
+  const rel = (cx, cy) => { const r = box.getBoundingClientRect(); return [cx - r.left - r.width / 2, cy - r.top - r.height / 2]; };
+  ['gesturestart', 'gesturechange'].forEach(t => box.addEventListener(t, e => e.preventDefault()));
+  box.addEventListener('pointerdown', e => {
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try { box.setPointerCapture(e.pointerId); } catch (err) { /* нет захвата */ }
+    if (pts.size === 2) {
+      const [a, b] = [...pts.values()];
+      const [mx, my] = rel((a.x + b.x) / 2, (a.y + b.y) / 2);
+      start = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, s, x, y, mx, my };
+    } else if (pts.size === 1) {
+      const now = Date.now();
+      if (now - lastTap < 300) {
+        lastTap = 0;
+        if (s > 1) { s = 1; x = 0; y = 0; } else { const [px, py] = rel(e.clientX, e.clientY); s = 2.5; x = -px * 1.5; y = -py * 1.5; }
+        apply(true); start = null; return;
+      }
+      lastTap = now;
+      start = { px: e.clientX, py: e.clientY, x, y };
+    }
+  });
+  box.addEventListener('pointermove', e => {
+    if (!pts.has(e.pointerId) || !start) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 2 && start.d) {
+      const [a, b] = [...pts.values()];
+      const ns = Math.min(8, Math.max(1, start.s * Math.hypot(a.x - b.x, a.y - b.y) / start.d));
+      const [mx, my] = rel((a.x + b.x) / 2, (a.y + b.y) / 2);
+      x = mx - (start.mx - start.x) * ns / start.s;
+      y = my - (start.my - start.y) * ns / start.s;
+      s = ns; apply();
+    } else if (pts.size === 1 && start.px != null && s > 1) {
+      x = start.x + e.clientX - start.px; y = start.y + e.clientY - start.py; apply();
+    }
+  });
+  const up = e => {
+    pts.delete(e.pointerId);
+    if (pts.size === 1) { const [a] = [...pts.values()]; start = { px: a.x, py: a.y, x, y }; }
+    else if (!pts.size) { start = null; if (s <= 1.02) { s = 1; x = 0; y = 0; apply(true); } }
+  };
+  box.addEventListener('pointerup', up);
+  box.addEventListener('pointercancel', up);
 }
 
 async function shareFile(file) {
@@ -992,6 +1049,72 @@ function setupCatGrid(root, { selected, onSelect, onNew }) {
 
   draw();
   return { select: id => { st.sel = id || ''; draw(); }, redraw: draw };
+}
+
+/* ---------- чертёжный план проекта (фото и PDF) ---------- */
+const planKey = pid => 'plan:' + pid;
+async function planFiles(pid) {
+  const list = await p2(store('files').index('itemId').getAll(planKey(pid)));
+  return list.sort((a, b) => (a.created || 0) - (b.created || 0));
+}
+
+function openPlans(p) {
+  const urls = [];
+  let list = [];
+  const m = openModal(`<div class="sheet-head"><button class="link" data-act="close">‹ Назад</button><b>Чертёжный план</b><span></span></div>
+    <div class="sheet-body">
+      <div class="att-btns">
+        <label class="btn-sec">📷 Фото / скан<input type="file" accept="image/*" multiple class="vh" id="pl-photo"></label>
+        <label class="btn-sec">📄 PDF-файл<input type="file" accept="application/pdf,.pdf" multiple class="vh" id="pl-pdf"></label>
+      </div>
+      <div id="pl-list"></div>
+    </div>`, 'full');
+  m._onClose = () => urls.forEach(u => URL.revokeObjectURL(u));
+  const urlOf = a => { if (!a._url) { a._url = URL.createObjectURL(new Blob([a.data], { type: a.type })); urls.push(a._url); } return a._url; };
+  const title = a => a.caption || a.name.replace(/\.[^.]+$/, '');
+  const draw = async () => {
+    const old = new Map(list.map(a => [a.id, a._url]));
+    list = await planFiles(p.id);
+    list.forEach(a => { if (old.get(a.id)) a._url = old.get(a.id); });
+    $('#pl-list', m).innerHTML = list.length ? list.map((a, ix) => `<div class="plan-card">
+        <button class="plan-prev" data-act="view" data-ix="${ix}">${a.type.startsWith('image/') ? `<img src="${urlOf(a)}" alt="">` : `<div class="plan-file">📕<span>PDF</span></div>`}</button>
+        <div class="plan-meta"><div class="grow"><div class="nm">${esc(title(a))}</div><div class="sub">${fmtDate(toISO(new Date(a.created || Date.now())))} · ${fmtSize(a.size || a.data.byteLength)}</div></div>
+          <button class="icon-btn" data-act="menu" data-ix="${ix}" aria-label="Действия">${ICONS.dots}</button></div></div>`).join('')
+      : `<div class="empty"><div class="empty-ic">📐</div><p><b>Планировки пока нет</b></p><p class="muted">Добавьте фото или скан чертежа, обмерный план, схему электрики или сантехники — фото и PDF.</p></div>`;
+  };
+  const add = async files => {
+    const single = files.length === 1;
+    for (const file of files) {
+      let type = file.type || guessType(file.name), name = file.name || `план-${Date.now()}.jpg`, data = null;
+      if (!type.startsWith('image/') && !isPdf({ type, name })) { toast('Можно добавить только фото или PDF'); continue; }
+      if (type.startsWith('image/') && file.size > 4e6) {
+        const c = await compressImage(file, 4000, 0.9);
+        if (c) { data = c; type = 'image/jpeg'; name = name.replace(/\.(heic|heif|png|jpe?g|webp)$/i, '') + '.jpg'; }
+      }
+      if (!data) data = await file.arrayBuffer();
+      let caption = '';
+      if (single) caption = (prompt('Название плана (например: Обмерный план, Электрика, Сантехника)', /^image\.|^IMG_/i.test(name) ? '' : name.replace(/\.[^.]+$/, '')) || '').trim();
+      try {
+        await DB.put('files', { id: uid(), itemId: planKey(p.id), projectId: p.id, name, type, size: data.byteLength, data, caption, created: Date.now() });
+      } catch (err) { alert('Не удалось сохранить: ' + (err && err.message || err) + '\nВозможно, на телефоне мало места.'); return; }
+    }
+    await draw(); toast('План добавлен');
+  };
+  $('#pl-photo', m).onchange = e => { const l = [...e.target.files]; e.target.value = ''; if (l.length) add(l); };
+  $('#pl-pdf', m).onchange = e => { const l = [...e.target.files]; e.target.value = ''; if (l.length) add(l); };
+  bindActs(m, {
+    close: () => closeModal(m),
+    view: el => { const a = list[+el.dataset.ix]; openViewer(a, urlOf(a)); },
+    menu: el => {
+      const a = list[+el.dataset.ix];
+      actionSheet(title(a), [
+        { label: '✏️ Переименовать', fn: async () => { const v = prompt('Название плана', title(a)); if (v == null) return; a.caption = v.trim(); const { _url, ...rec } = a; await DB.put('files', rec); draw(); } },
+        { label: '📤 Открыть / сохранить', fn: () => shareFile(new File([a.data], a.name, { type: a.type })) },
+        { label: '🗑 Удалить', danger: true, fn: async () => { if (!confirm(`Удалить «${title(a)}»?`)) return; await DB.del('files', a.id); draw(); toast('Удалено'); } }
+      ]);
+    }
+  });
+  draw();
 }
 
 /* ---------- окно «Расходы раздела» ---------- */
