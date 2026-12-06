@@ -1,6 +1,6 @@
 'use strict';
 /* Учёт ремонта — офлайн-приложение (PWA). Все данные хранятся в IndexedDB на устройстве. */
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.6.0';
 
 /* ---------- утилиты ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -664,7 +664,7 @@ async function openItemForm(pid, item) {
         <div class="fld"><label>Цена за ед.</label><input id="f-price" inputmode="decimal" placeholder="0"></div>
         <div class="fld"><label>Сумма${S.settings.currency ? ', ' + esc(S.settings.currency) : ''}</label><input id="f-sum" class="sum-in" inputmode="decimal" placeholder="0"></div>
       </div>
-      <div class="fld"><span class="lbl">Категория</span><div class="cat-grid" id="f-cats"></div></div>
+      <div class="fld"><span class="lbl">Категория</span><div class="catg" id="f-cats"></div></div>
       <div class="fld"><label>Дата</label><input type="date" id="f-date"></div>
       <div class="fld"><label>Комментарий</label><textarea id="f-comment" rows="3" placeholder="Где купили, кто делал, гарантия, номер накладной…"></textarea></div>
       <div class="fld"><span class="lbl">Чеки, накладные, фото, документы</span>
@@ -685,16 +685,12 @@ async function openItemForm(pid, item) {
   unitSel.value = f.unit || 'шт';
 
   const drawIcon = () => { $('#f-icon', m).innerHTML = f.icon ? icon(f.icon) : '<span class="ic" style="font-size:22px;color:var(--accent)">＋</span>'; };
-  const drawCats = () => {
-    let html = '';
-    for (const k of secIds()) {
-      const cs = S.categories.filter(c => kindOf(c) === k);
-      if (!cs.length) continue;
-      html += `<div class="cat-kind">${esc(secName(k))}</div>` + cs.map(c => `<button class="cat ${f.categoryId === c.id ? 'on' : ''}" data-act="cat" data-id="${c.id}">${icon(c.icon)}${esc(c.name)}</button>`).join('');
-    }
-    html += `<div class="cat-kind"></div><button class="cat add" data-act="newCat">＋ Своя категория</button>`;
-    $('#f-cats', m).innerHTML = html;
-  };
+  const catGrid = setupCatGrid($('#f-cats', m), {
+    selected: f.categoryId,
+    onSelect: id => { f.categoryId = id; },
+    onNew: () => openCatForm(null, c => { f.categoryId = c.id; catGrid.select(c.id); })
+  });
+  const drawCats = () => catGrid.select(f.categoryId);
   const fileEmoji = a => /pdf/i.test(a.type) || /\.pdf$/i.test(a.name) ? '📕' : /sheet|excel|csv/i.test(a.type) || /\.(xlsx?|csv|numbers)$/i.test(a.name) ? '📗' : /word|document/i.test(a.type) || /\.(docx?|pages|rtf)$/i.test(a.name) ? '📘' : '📄';
   const urlOf = a => { if (!a._url) { a._url = URL.createObjectURL(new Blob([a.data], { type: a.type })); urls.push(a._url); } return a._url; };
   const drawAtts = () => {
@@ -872,6 +868,130 @@ function openCatForm(cat, onSaved) {
     }
   });
   if (isNew) setTimeout(() => $('#cf-name', m).focus(), 300);
+}
+
+/* ---------- сетка категорий: выбор, долгое нажатие → режим правки (× и перетаскивание) ---------- */
+async function moveCategory(cid, secId, beforeId) {
+  const c = S.categories.find(x => x.id === cid); if (!c) return;
+  const ordered = [];
+  for (const sid of secIds()) {
+    const list = S.categories.filter(x => x.id !== cid && kindOf(x) === sid);
+    if (sid === secId) { const i = beforeId ? list.findIndex(x => x.id === beforeId) : -1; list.splice(i < 0 ? list.length : i, 0, c); }
+    ordered.push(...list);
+  }
+  c.kind = secId;
+  for (let i = 0; i < ordered.length; i++) { const x = ordered[i]; if (x.order !== i || x === c) { x.order = i; await DB.put('categories', x); } }
+  await reload();
+}
+
+function setupCatGrid(root, { selected, onSelect, onNew }) {
+  const st = { editing: false, sel: selected || '', suppress: false };
+  const draw = () => {
+    let html = st.editing ? `<div class="cat-edit-bar"><span>Перетащите категорию в нужный раздел. <b>×</b> — удалить</span><button type="button" class="link strong" data-cg="done">Готово</button></div>` : '';
+    for (const x of S.sections) {
+      const cs = S.categories.filter(c => kindOf(c) === x.id);
+      if (!cs.length && !st.editing) continue;
+      html += `<div class="cat-sec" data-sec="${x.id}"><div class="cat-kind">${icon(x.icon, 'ic sub-ic')} ${esc(x.name)}</div><div class="cat-wrap">${
+        cs.map(c => `<button type="button" class="cat ${st.sel === c.id ? 'on' : ''}" data-cid="${c.id}">${st.editing ? '<span class="cat-x" data-cg="del" aria-label="Удалить">×</span>' : ''}${icon(c.icon)}${esc(c.name)}</button>`).join('')
+        || '<span class="cat-empty">Перетащите сюда</span>'}</div></div>`;
+    }
+    if (!st.editing) html += `<div class="cat-wrap" style="margin-top:8px"><button type="button" class="cat add" data-cg="new">＋ Своя категория</button></div>
+      <p class="cat-hint">Удерживайте категорию, чтобы удалить её или перенести в другой раздел</p>`;
+    root.innerHTML = html;
+    root.classList.toggle('editing', st.editing);
+  };
+
+  root.addEventListener('contextmenu', e => e.preventDefault());
+  root.addEventListener('click', async e => {
+    if (st.suppress) { st.suppress = false; e.preventDefault(); e.stopPropagation(); return; }
+    const t = e.target.closest('[data-cg],[data-cid]');
+    if (!t || !root.contains(t)) return;
+    e.preventDefault(); e.stopPropagation();
+    const cg = t.dataset.cg, cid = t.closest('.cat')?.dataset.cid;
+    if (cg === 'done') { st.editing = false; draw(); return; }
+    if (cg === 'new') { onNew && onNew(); return; }
+    if (cg === 'del') {
+      const c = S.categories.find(x => x.id === cid); if (!c) return;
+      const n = S.items.filter(i => i.categoryId === cid).length;
+      if (!confirm(`Удалить категорию «${c.name}»?${n ? `\nЗаписи (${n}) останутся, но будут «Без категории».` : ''}`)) return;
+      await DB.del('categories', cid);
+      if (st.sel === cid) { st.sel = ''; onSelect(''); }
+      await reload(); draw(); toast('Категория удалена');
+      return;
+    }
+    if (cid && !st.editing) { st.sel = st.sel === cid ? '' : cid; onSelect(st.sel); draw(); }
+  });
+
+  let lp = null, drag = null, raf = 0;
+  const scroller = () => root.closest('.sheet-body');
+  root.addEventListener('pointerdown', e => {
+    const chip = e.target.closest('.cat[data-cid]');
+    if (!chip || e.target.closest('[data-cg]')) return;
+    if (!st.editing) {
+      lp = { x: e.clientX, y: e.clientY, t: setTimeout(() => {
+        lp = null; st.editing = true; st.suppress = true; draw();
+        if (navigator.vibrate) navigator.vibrate(15);
+      }, 500) };
+      return;
+    }
+    drag = { chip, cid: chip.dataset.cid, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, on: false };
+    try { chip.setPointerCapture(e.pointerId); } catch (err) { /* нет захвата */ }
+  });
+  const clearMarks = () => { $$('.drop-over', root).forEach(x => x.classList.remove('drop-over')); $$('.drop-before', root).forEach(x => x.classList.remove('drop-before')); };
+  const findTarget = () => {
+    const el = document.elementFromPoint(drag.x, drag.y);
+    const sec = el && el.closest('.cat-sec[data-sec]');
+    drag.sec = sec && root.contains(sec) ? sec.dataset.sec : null;
+    const b = el && el.closest('.cat[data-cid]');
+    drag.before = b && b !== drag.chip && root.contains(b) ? b.dataset.cid : null;
+    clearMarks();
+    if (sec && drag.sec) sec.classList.add('drop-over');
+    if (drag.before) b.classList.add('drop-before');
+  };
+  const tick = () => {
+    if (!drag || !drag.on) return;
+    const sc = scroller();
+    if (sc) { const r = sc.getBoundingClientRect(); if (drag.y < r.top + 70) sc.scrollTop -= 10; else if (drag.y > r.bottom - 70) sc.scrollTop += 10; }
+    findTarget();
+    raf = requestAnimationFrame(tick);
+  };
+  root.addEventListener('pointermove', e => {
+    if (lp && Math.hypot(e.clientX - lp.x, e.clientY - lp.y) > 8) { clearTimeout(lp.t); lp = null; }
+    if (!drag) return;
+    drag.x = e.clientX; drag.y = e.clientY;
+    if (!drag.on) {
+      if (Math.hypot(drag.x - drag.x0, drag.y - drag.y0) < 6) return;
+      drag.on = true;
+      const r = drag.chip.getBoundingClientRect();
+      drag.dx = drag.x0 - r.left; drag.dy = drag.y0 - r.top;
+      drag.ghost = drag.chip.cloneNode(true);
+      drag.ghost.classList.add('cat-ghost');
+      drag.ghost.style.width = r.width + 'px';
+      document.body.appendChild(drag.ghost);
+      drag.chip.classList.add('dragging');
+      raf = requestAnimationFrame(tick);
+    }
+    drag.ghost.style.left = (drag.x - drag.dx) + 'px';
+    drag.ghost.style.top = (drag.y - drag.dy) + 'px';
+  });
+  const end = async e => {
+    if (lp) { clearTimeout(lp.t); lp = null; }
+    if (st.suppress) setTimeout(() => { st.suppress = false; }, 450);
+    if (!drag) return;
+    const d = drag; drag = null;
+    cancelAnimationFrame(raf);
+    if (!d.on) return;
+    st.suppress = true; setTimeout(() => { st.suppress = false; }, 450);
+    d.ghost.remove(); clearMarks();
+    if (e.type === 'pointercancel' || !d.sec) { draw(); return; }
+    await moveCategory(d.cid, d.sec, d.before);
+    draw();
+  };
+  root.addEventListener('pointerup', end);
+  root.addEventListener('pointercancel', end);
+
+  draw();
+  return { select: id => { st.sel = id || ''; draw(); }, redraw: draw };
 }
 
 /* ---------- окно «Расходы раздела» ---------- */
