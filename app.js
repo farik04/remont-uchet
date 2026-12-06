@@ -1,6 +1,6 @@
 'use strict';
 /* Учёт ремонта — офлайн-приложение (PWA). Все данные хранятся в IndexedDB на устройстве. */
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.8.0';
 
 /* ---------- утилиты ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -818,24 +818,81 @@ async function compressImage(file, max = 2400, q = 0.85) {
 /* ---------- просмотр вложения ---------- */
 function openViewer(a, url) {
   const isImg = a.type.startsWith('image/');
+  const pdf = !isImg && isPdf(a);
+  const zoomable = isImg || pdf;
   const m = openModal(`<div class="viewer-head"><button class="link" data-act="close">Закрыть</button><span class="small" style="opacity:.7">${esc(fmtSize(a.size || a.data.byteLength))}</span></div>
-    <div class="viewer-body">${isImg ? `<img src="${url}" alt="">` : isPdf(a) ? `<iframe class="viewer-pdf" src="${url}" title="${esc(a.name)}"></iframe>` : `<div class="viewer-file"><div class="big">📄</div><p>${esc(a.name)}</p><p class="small">Нажмите «Открыть / сохранить», чтобы посмотреть файл в нужной программе (Файлы, Excel, Word, PDF) или переслать его.</p></div>`}</div>
-    <div class="viewer-foot"><button data-act="share">${ICONS.share.replace('<svg', '<svg style="width:18px;height:18px;vertical-align:-3px"')} Открыть / сохранить</button></div>`, 'viewer');
-  bindActs(m, { close: () => closeModal(m), share: () => shareFile(new File([a.data], a.name, { type: a.type })) });
-  if (isImg) enableZoom($('.viewer-body img', m), $('.viewer-body', m));
+    <div class="viewer-body${pdf ? ' pdf' : ''}">${isImg ? `<img class="zoom-el" src="${url}" alt="">`
+      : pdf ? `<div class="zoom-el pdf-pages"><div class="pdf-loading">Открываю PDF…</div></div>`
+      : `<div class="viewer-file"><div class="big">📄</div><p>${esc(a.name)}</p><p class="small">Нажмите «Открыть / сохранить», чтобы посмотреть файл в нужной программе (Файлы, Excel, Word) или переслать его.</p></div>`}</div>
+    <div class="viewer-foot">${zoomable ? '<button class="zb" data-act="zout" aria-label="Уменьшить">－</button><button class="zb" data-act="zin" aria-label="Увеличить">＋</button>' : ''}<button data-act="share">${ICONS.share.replace('<svg', '<svg style="width:18px;height:18px;vertical-align:-3px"')} Открыть / сохранить</button></div>`, 'viewer');
+  let zoom = null;
+  bindActs(m, {
+    close: () => closeModal(m),
+    share: () => shareFile(new File([a.data], a.name, { type: a.type })),
+    zin: () => zoom && zoom.zoomBy(1.5),
+    zout: () => zoom && zoom.zoomBy(1 / 1.5)
+  });
+  const box = $('.viewer-body', m), el = $('.zoom-el', m);
+  if (isImg) zoom = enableZoom(el, box);
+  if (pdf) {
+    renderPdf(el, a.data, box.clientWidth - 8)
+      .then(() => { zoom = enableZoom(el, box, { maxScale: 6 }); })
+      .catch(() => { el.outerHTML = `<iframe class="viewer-pdf" src="${url}" title="${esc(a.name)}"></iframe>`; });
+  }
 }
 
 const isPdf = a => /pdf/i.test(a.type) || /\.pdf$/i.test(a.name);
 
-// Увеличение двумя пальцами, перетаскивание и двойной тап (как в «Фото»)
-function enableZoom(img, box) {
-  if (!img || !box) return;
+// Просмотр PDF внутри приложения: pdf.js (встроен в приложение, работает без интернета)
+let pdfjsReady = null;
+function loadPdfJs() {
+  if (!pdfjsReady) pdfjsReady = new Promise((res, rej) => {
+    if (window.pdfjsLib) return res(window.pdfjsLib);
+    const sc = document.createElement('script');
+    sc.src = 'vendor/pdfjs/pdf.min.js';
+    sc.onload = () => { if (!window.pdfjsLib) return rej(new Error('pdf.js')); window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdfjs/pdf.worker.min.js'; res(window.pdfjsLib); };
+    sc.onerror = () => { pdfjsReady = null; rej(new Error('pdf.js')); };
+    document.head.appendChild(sc);
+  });
+  return pdfjsReady;
+}
+async function renderPdf(container, data, cssW) {
+  const lib = await loadPdfJs();
+  const doc = await lib.getDocument({ data: new Uint8Array(data.slice(0)) }).promise;
+  container.innerHTML = '';
+  container.style.width = cssW + 'px';
+  for (let i = 1; i <= doc.numPages; i++) {
+    const page = await doc.getPage(i);
+    const v1 = page.getViewport({ scale: 1 });
+    // чёткость при увеличении: рисуем крупнее экрана, но не больше лимитов iPhone
+    const pxW = Math.min(2400, cssW * Math.max(2, (window.devicePixelRatio || 2) * 1.6));
+    const vp = page.getViewport({ scale: pxW / v1.width });
+    const c = document.createElement('canvas');
+    c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    c.style.width = cssW + 'px'; c.style.height = (cssW * v1.height / v1.width) + 'px';
+    container.appendChild(c);
+    await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+  }
+}
+
+// Увеличение двумя пальцами, перетаскивание, двойной тап и кнопки ＋/－
+function enableZoom(el, box, { maxScale = 8 } = {}) {
+  if (!el || !box) return null;
   let s = 1, x = 0, y = 0, start = null, lastTap = 0;
   const pts = new Map();
-  img.style.transformOrigin = 'center center';
+  el.style.transformOrigin = 'center center';
   box.style.touchAction = 'none';
-  const apply = (anim) => { img.style.transition = anim ? 'transform .2s' : ''; img.style.transform = `translate(${x}px,${y}px) scale(${s})`; };
+  // не даём уехать за края: картинка всегда закрывает экран, если она больше него
+  const clamp = () => {
+    const W = el.offsetWidth * s, H = el.offsetHeight * s, bw = box.clientWidth, bh = box.clientHeight;
+    const mx = Math.max(0, (W - bw) / 2), my = Math.max(0, (H - bh) / 2);
+    x = Math.min(mx, Math.max(-mx, x)); y = Math.min(my, Math.max(-my, y));
+  };
+  const apply = anim => { clamp(); el.style.transition = anim ? 'transform .2s' : ''; el.style.transform = `translate(${x}px,${y}px) scale(${s})`; };
   const rel = (cx, cy) => { const r = box.getBoundingClientRect(); return [cx - r.left - r.width / 2, cy - r.top - r.height / 2]; };
+  const zoomAt = (ns, px, py, anim) => { ns = Math.min(maxScale, Math.max(1, ns)); x = px - (px - x) * ns / s; y = py - (py - y) * ns / s; s = ns; apply(anim); };
+  // длинный документ (PDF) открываем с начала страницы
+  y = Math.max(0, (el.offsetHeight - box.clientHeight) / 2); apply();
   ['gesturestart', 'gesturechange'].forEach(t => box.addEventListener(t, e => e.preventDefault()));
   box.addEventListener('pointerdown', e => {
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -847,9 +904,10 @@ function enableZoom(img, box) {
     } else if (pts.size === 1) {
       const now = Date.now();
       if (now - lastTap < 300) {
-        lastTap = 0;
-        if (s > 1) { s = 1; x = 0; y = 0; } else { const [px, py] = rel(e.clientX, e.clientY); s = 2.5; x = -px * 1.5; y = -py * 1.5; }
-        apply(true); start = null; return;
+        lastTap = 0; start = null;
+        const [px, py] = rel(e.clientX, e.clientY);
+        if (s > 1.05) { s = 1; x = 0; apply(true); } else zoomAt(2.5, px, py, true);
+        return;
       }
       lastTap = now;
       start = { px: e.clientX, py: e.clientY, x, y };
@@ -860,22 +918,23 @@ function enableZoom(img, box) {
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pts.size === 2 && start.d) {
       const [a, b] = [...pts.values()];
-      const ns = Math.min(8, Math.max(1, start.s * Math.hypot(a.x - b.x, a.y - b.y) / start.d));
+      const ns = Math.min(maxScale, Math.max(1, start.s * Math.hypot(a.x - b.x, a.y - b.y) / start.d));
       const [mx, my] = rel((a.x + b.x) / 2, (a.y + b.y) / 2);
       x = mx - (start.mx - start.x) * ns / start.s;
       y = my - (start.my - start.y) * ns / start.s;
       s = ns; apply();
-    } else if (pts.size === 1 && start.px != null && s > 1) {
+    } else if (pts.size === 1 && start.px != null) {
       x = start.x + e.clientX - start.px; y = start.y + e.clientY - start.py; apply();
     }
   });
   const up = e => {
     pts.delete(e.pointerId);
     if (pts.size === 1) { const [a] = [...pts.values()]; start = { px: a.x, py: a.y, x, y }; }
-    else if (!pts.size) { start = null; if (s <= 1.02) { s = 1; x = 0; y = 0; apply(true); } }
+    else if (!pts.size) { start = null; if (s <= 1.02) { s = 1; apply(true); } }
   };
   box.addEventListener('pointerup', up);
   box.addEventListener('pointercancel', up);
+  return { zoomBy: f => zoomAt(s * f, 0, 0, true) };
 }
 
 async function shareFile(file) {

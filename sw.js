@@ -1,5 +1,5 @@
 // Офлайн-кэш приложения. При изменении файлов увеличивайте версию.
-const CACHE = 'remont-v1.7.0';
+const CACHE = 'remont-v1.8.0';
 const ASSETS = [
   './',
   './index.html',
@@ -8,7 +8,9 @@ const ASSETS = [
   './manifest.webmanifest',
   './icons/icon-180.png',
   './icons/icon-192.png',
-  './icons/icon-512.png'
+  './icons/icon-512.png',
+  './vendor/pdfjs/pdf.min.js',
+  './vendor/pdfjs/pdf.worker.min.js'
 ];
 
 self.addEventListener('install', e => {
