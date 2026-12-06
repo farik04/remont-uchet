@@ -1,6 +1,6 @@
 'use strict';
 /* Учёт ремонта — офлайн-приложение (PWA). Все данные хранятся в IndexedDB на устройстве. */
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.9.0';
 
 /* ---------- утилиты ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -534,9 +534,10 @@ const APP_ACTS = {
   catDrill: el => { S.filter = el.dataset.id; S.search = ''; S.tab = 'list'; render(); window.scrollTo(0, 0); },
   projectMenu: async () => {
     const p = curProject();
-    const nPlans = (await planFiles(p.id)).length;
+    const nPlans = (await planFiles(p.id)).length, nDesign = (await designFiles(p.id)).length;
     actionSheet(p.name, [
       { label: `📐 Чертёжный план${nPlans ? ` (${nPlans})` : ''}`, fn: () => openPlans(p) },
+      { label: `🛋 Дизайн-проект${nDesign ? ` (${nDesign})` : ''}`, fn: () => openDesign(p) },
       { label: '✏️ Изменить проект', fn: () => openProjectForm(p) },
       { label: '🗂 Категории и разделы', fn: () => openCatsManager() },
       { label: '📊 Выгрузить в Excel (CSV)', fn: () => exportCSV(p) },
@@ -632,7 +633,7 @@ async function deleteProject(p) {
   const its = S.items.filter(i => i.projectId === p.id);
   if (!confirm(`Удалить «${p.name}» и все записи (${its.length}) вместе с чеками и файлами? Это нельзя отменить.`)) return;
   for (const i of its) { for (const fid of i.files || []) await DB.del('files', fid); await DB.del('items', i.id); }
-  for (const pf of await planFiles(p.id)) await DB.del('files', pf.id);
+  for (const pf of [...await planFiles(p.id), ...await designFiles(p.id)]) await DB.del('files', pf.id);
   await DB.del('projects', p.id);
   await reload();
   go('#/');
@@ -876,9 +877,9 @@ async function renderPdf(container, data, cssW) {
 }
 
 // Увеличение двумя пальцами, перетаскивание, двойной тап и кнопки ＋/－
-function enableZoom(el, box, { maxScale = 8 } = {}) {
+function enableZoom(el, box, { maxScale = 8, onSwipe = null } = {}) {
   if (!el || !box) return null;
-  let s = 1, x = 0, y = 0, start = null, lastTap = 0;
+  let s = 1, x = 0, y = 0, start = null, lastTap = 0, sw = null;
   const pts = new Map();
   el.style.transformOrigin = 'center center';
   box.style.touchAction = 'none';
@@ -897,6 +898,7 @@ function enableZoom(el, box, { maxScale = 8 } = {}) {
   box.addEventListener('pointerdown', e => {
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     try { box.setPointerCapture(e.pointerId); } catch (err) { /* нет захвата */ }
+    sw = pts.size === 1 && s <= 1.02 ? { x: e.clientX, y: e.clientY, t: Date.now() } : null;
     if (pts.size === 2) {
       const [a, b] = [...pts.values()];
       const [mx, my] = rel((a.x + b.x) / 2, (a.y + b.y) / 2);
@@ -930,11 +932,18 @@ function enableZoom(el, box, { maxScale = 8 } = {}) {
   const up = e => {
     pts.delete(e.pointerId);
     if (pts.size === 1) { const [a] = [...pts.values()]; start = { px: a.x, py: a.y, x, y }; }
-    else if (!pts.size) { start = null; if (s <= 1.02) { s = 1; apply(true); } }
+    else if (!pts.size) {
+      start = null; if (s <= 1.02) { s = 1; apply(true); }
+      if (sw && onSwipe && s === 1) {
+        const dx = e.clientX - sw.x, dy = e.clientY - sw.y;
+        if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5 && Date.now() - sw.t < 900) onSwipe(dx < 0 ? 1 : -1);
+      }
+      sw = null;
+    }
   };
   box.addEventListener('pointerup', up);
   box.addEventListener('pointercancel', up);
-  return { zoomBy: f => zoomAt(s * f, 0, 0, true) };
+  return { zoomBy: f => zoomAt(s * f, 0, 0, true), reset: () => { s = 1; x = 0; y = 0; apply(); } };
 }
 
 async function shareFile(file) {
@@ -1112,10 +1121,15 @@ function setupCatGrid(root, { selected, onSelect, onNew }) {
 
 /* ---------- чертёжный план проекта (фото и PDF) ---------- */
 const planKey = pid => 'plan:' + pid;
-async function planFiles(pid) {
-  const list = await p2(store('files').index('itemId').getAll(planKey(pid)));
+async function filesByKey(key) {
+  const list = await p2(store('files').index('itemId').getAll(key));
   return list.sort((a, b) => (a.created || 0) - (b.created || 0));
 }
+const planFiles = pid => filesByKey(planKey(pid));
+const designKey = pid => 'design:' + pid;
+const designFiles = pid => filesByKey(designKey(pid));
+// «IMG_1234», «image», длинные коды из мессенджеров — не показываем как название
+const niceName = a => { const n = (a.name || '').replace(/\.[^.]+$/, ''); return /^(image|img_?\d*|photo|фото-?\d*)$/i.test(n) || /^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(n) || /^\d{8,}/.test(n) ? '' : n; };
 
 function openPlans(p) {
   const urls = [];
@@ -1130,7 +1144,7 @@ function openPlans(p) {
     </div>`, 'full');
   m._onClose = () => urls.forEach(u => URL.revokeObjectURL(u));
   const urlOf = a => { if (!a._url) { a._url = URL.createObjectURL(new Blob([a.data], { type: a.type })); urls.push(a._url); } return a._url; };
-  const title = a => a.caption || a.name.replace(/\.[^.]+$/, '');
+  const title = a => a.caption || niceName(a) || (isPdf(a) ? 'PDF без названия' : 'Без названия');
   const draw = async () => {
     const old = new Map(list.map(a => [a.id, a._url]));
     list = await planFiles(p.id);
@@ -1168,12 +1182,89 @@ function openPlans(p) {
       const a = list[+el.dataset.ix];
       actionSheet(title(a), [
         { label: '✏️ Переименовать', fn: async () => { const v = prompt('Название плана', title(a)); if (v == null) return; a.caption = v.trim(); const { _url, ...rec } = a; await DB.put('files', rec); draw(); } },
+        ...(a.type.startsWith('image/') ? [{ label: '🛋 Перенести в дизайн-проект', fn: async () => { const { _url, ...rec } = a; rec.itemId = designKey(p.id); await DB.put('files', rec); draw(); toast('Перенесено в дизайн-проект'); } }] : []),
         { label: '📤 Открыть / сохранить', fn: () => shareFile(new File([a.data], a.name, { type: a.type })) },
         { label: '🗑 Удалить', danger: true, fn: async () => { if (!confirm(`Удалить «${title(a)}»?`)) return; await DB.del('files', a.id); draw(); toast('Удалено'); } }
       ]);
     }
   });
   draw();
+}
+
+/* ---------- дизайн-проект: все фото в одном окне ---------- */
+function openDesign(p) {
+  const urls = [];
+  let list = [];
+  const m = openModal(`<div class="sheet-head"><button class="link" data-act="close">‹ Назад</button><b>Дизайн-проект</b><span class="muted small" id="ds-n" style="justify-self:end"></span></div>
+    <div class="sheet-body">
+      <label class="btn-sec wide" style="margin-top:0">📷 Добавить фото<input type="file" accept="image/*" multiple class="vh" id="ds-add"></label>
+      <div class="ds-grid" id="ds-grid"></div>
+    </div>`, 'full');
+  m._onClose = () => urls.forEach(u => URL.revokeObjectURL(u));
+  const urlOf = a => { if (!a._url) { a._url = URL.createObjectURL(new Blob([a.data], { type: a.type })); urls.push(a._url); } return a._url; };
+  const draw = async () => {
+    const old = new Map(list.map(a => [a.id, a._url]));
+    list = await designFiles(p.id);
+    list.forEach(a => { if (old.get(a.id)) a._url = old.get(a.id); });
+    $('#ds-n', m).textContent = list.length ? `${list.length} фото` : '';
+    $('#ds-grid', m).innerHTML = list.length
+      ? list.map((a, ix) => `<button class="ds-cell" data-act="view" data-ix="${ix}"><img src="${urlOf(a)}" alt="" loading="lazy"></button>`).join('')
+      : `<div class="empty" style="grid-column:1/-1"><div class="empty-ic">🛋</div><p><b>Фото дизайна пока нет</b></p><p class="muted">Добавьте визуализации от дизайнера: спальня, кухня, ванная… Можно выбрать сразу много фото.</p></div>`;
+  };
+  $('#ds-add', m).onchange = async e => {
+    const files = [...e.target.files]; e.target.value = '';
+    if (!files.length) return;
+    toast('Добавляю…');
+    let n = 0;
+    for (const file of files) {
+      let type = file.type || guessType(file.name), name = file.name || `дизайн-${Date.now()}.jpg`, data = null;
+      if (!type.startsWith('image/')) continue;
+      if (file.size > 4e6) { const c = await compressImage(file, 3000, 0.88); if (c) { data = c; type = 'image/jpeg'; name = name.replace(/\.(heic|heif|png|jpe?g|webp)$/i, '') + '.jpg'; } }
+      if (!data) data = await file.arrayBuffer();
+      try { await DB.put('files', { id: uid(), itemId: designKey(p.id), projectId: p.id, name, type, size: data.byteLength, data, caption: '', created: Date.now() + n }); n++; }
+      catch (err) { alert('Не удалось сохранить: ' + (err && err.message || err) + '\nВозможно, на телефоне мало места.'); break; }
+    }
+    await draw(); if (n) toast(`Добавлено фото: ${n}`);
+  };
+  bindActs(m, {
+    close: () => closeModal(m),
+    view: el => openGallery(list.slice(), +el.dataset.ix, {
+      urlOf,
+      onDelete: async a => { await DB.del('files', a.id); await draw(); }
+    })
+  });
+  draw();
+}
+
+// Просмотр фото по одному: листать пальцем влево-вправо, увеличивать, сохранить, удалить
+function openGallery(list, ix, { urlOf, onDelete }) {
+  const m = openModal(`<div class="viewer-head"><button class="link" data-act="close">Закрыть</button><span class="small" style="opacity:.8" id="g-cnt"></span></div>
+    <div class="viewer-body"><img class="zoom-el" alt=""></div>
+    <div class="viewer-foot"><button class="zb" data-act="zout" aria-label="Уменьшить">－</button><button class="zb" data-act="zin" aria-label="Увеличить">＋</button><button data-act="share">${ICONS.share.replace('<svg', '<svg style="width:18px;height:18px;vertical-align:-3px"')} Сохранить</button>${onDelete ? '<button class="zb" data-act="del" aria-label="Удалить">🗑</button>' : ''}</div>`, 'viewer');
+  const img = $('.zoom-el', m), box = $('.viewer-body', m);
+  let zoom = null;
+  const show = dir => {
+    const a = list[ix];
+    img.onload = () => zoom && zoom.reset();
+    img.src = urlOf(a);
+    $('#g-cnt', m).textContent = list.length > 1 ? `${ix + 1} из ${list.length}` : '';
+    if (dir) { img.classList.remove('g-in-l', 'g-in-r'); void img.offsetWidth; img.classList.add(dir > 0 ? 'g-in-l' : 'g-in-r'); }
+  };
+  zoom = enableZoom(img, box, { onSwipe: d => { const n = ix + d; if (n < 0 || n >= list.length) return; ix = n; show(d); } });
+  show();
+  bindActs(m, {
+    close: () => closeModal(m),
+    zin: () => zoom.zoomBy(1.5),
+    zout: () => zoom.zoomBy(1 / 1.5),
+    share: () => { const a = list[ix]; shareFile(new File([a.data], a.name, { type: a.type })); },
+    del: async () => {
+      if (!confirm('Удалить это фото?')) return;
+      await onDelete(list[ix]);
+      list.splice(ix, 1);
+      if (!list.length) { closeModal(m); return; }
+      ix = Math.min(ix, list.length - 1); show(); toast('Удалено');
+    }
+  });
 }
 
 /* ---------- окно «Расходы раздела» ---------- */
