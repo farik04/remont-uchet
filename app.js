@@ -1,6 +1,6 @@
 'use strict';
 /* Учёт ремонта — офлайн-приложение (PWA). Все данные хранятся в IndexedDB на устройстве. */
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 
 /* ---------- утилиты ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -50,7 +50,8 @@ const secOf = id => S.sections.find(x => x.id === id);
 const secName = id => secOf(id)?.name || 'Прочее';
 const secIcon = id => secOf(id)?.icon || '📦';
 const kindOf = c => (c && secOf(c.kind)) ? c.kind : 'other';
-const saveSections = () => DB.put('meta', { id: 'sections', v: S.sections });
+const catsChanged = () => document.dispatchEvent(new Event('catsChanged'));
+const saveSections = async () => { await DB.put('meta', { id: 'sections', v: S.sections }); catsChanged(); };
 async function loadSections() {
   const r = await DB.get('meta', 'sections');
   S.sections = r?.v?.length ? r.v : DEFAULT_SECTIONS.map(x => ({ ...x }));
@@ -159,6 +160,7 @@ async function reload() {
   [S.projects, S.items, S.categories, S.stickers] = await Promise.all(['projects', 'items', 'categories', 'stickers'].map(DB.all));
   S.categories.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   S.stickers.sort((a, b) => (a.created || 0) - (b.created || 0));
+  catsChanged();
 }
 async function saveSettings() { await DB.put('meta', { id: 'settings', v: S.settings }); }
 
@@ -466,13 +468,8 @@ function projSummaryHTML(p) {
     ${budget}`;
 }
 
-function viewSettings() {
-  return `<header class="bar"><div class="bar-side"><button class="back" data-act="home">‹ Назад</button></div><h1>Настройки</h1><div class="bar-side right"></div></header>
-  <main class="content">
-    <div class="sec-title">Валюта</div>
-    <div class="group"><div class="g-row"><span class="grow">Знак валюты</span>
-      <select id="cur" class="mini-select">${CURRENCIES.map(c => `<option value="${esc(c)}" ${c === S.settings.currency ? 'selected' : ''}>${c || 'без знака'}</option>`).join('')}</select></div></div>
-    <div class="sec-title">Разделы</div>
+function catsSectionsHTML() {
+  return `    <div class="sec-title">Разделы</div>
     <div class="group">${S.sections.map(x => {
       const n = S.categories.filter(c => kindOf(c) === x.id).length;
       return `<button class="g-row" data-act="editSec" data-id="${x.id}">${icon(x.icon)}<span class="grow">${esc(x.name)}</span><span class="muted small">${n}</span><span class="chev">›</span></button>`;
@@ -484,6 +481,16 @@ function viewSettings() {
       return `<div class="sub-title">${icon(secIcon(k), 'ic sub-ic')} ${esc(secName(k))}</div><div class="group">${cs.map(c => `<button class="g-row" data-act="editCat" data-id="${c.id}">${icon(c.icon)}<span class="grow">${esc(c.name)}</span><span class="chev">›</span></button>`).join('') || '<div class="g-row muted">Нет категорий</div>'}</div>`;
     }).join('')}
     <button class="btn-sec wide" data-act="addCat">＋ Добавить категорию</button>
+`;
+}
+
+function viewSettings() {
+  return `<header class="bar"><div class="bar-side"><button class="back" data-act="home">‹ Назад</button></div><h1>Настройки</h1><div class="bar-side right"></div></header>
+  <main class="content">
+    <div class="sec-title">Валюта</div>
+    <div class="group"><div class="g-row"><span class="grow">Знак валюты</span>
+      <select id="cur" class="mini-select">${CURRENCIES.map(c => `<option value="${esc(c)}" ${c === S.settings.currency ? 'selected' : ''}>${c || 'без знака'}</option>`).join('')}</select></div></div>
+    ${catsSectionsHTML()}
     <div class="sec-title">Стикеры</div>
     <div class="group"><button class="g-row" data-act="manageStickers"><span class="ic">🖼️</span><span class="grow">Мои стикеры (${S.stickers.length})</span><span class="chev">›</span></button></div>
     <div class="sec-title">Данные</div>
@@ -528,6 +535,7 @@ const APP_ACTS = {
     const p = curProject();
     actionSheet(p.name, [
       { label: '✏️ Изменить проект', fn: () => openProjectForm(p) },
+      { label: '🗂 Категории и разделы', fn: () => openCatsManager() },
       { label: '📊 Выгрузить в Excel (CSV)', fn: () => exportCSV(p) },
       { label: '🗑 Удалить проект', danger: true, fn: () => deleteProject(p) }
     ]);
@@ -863,6 +871,23 @@ function openCatForm(cat, onSaved) {
     }
   });
   if (isNew) setTimeout(() => $('#cf-name', m).focus(), 300);
+}
+
+/* ---------- окно «Категории и разделы» ---------- */
+function openCatsManager() {
+  const m = openModal(`<div class="sheet-head"><span></span><b>Категории и разделы</b><button class="link strong" data-act="close">Готово</button></div>
+    <div class="sheet-body" id="cm-body"></div>`, 'full');
+  const draw = () => { const body = $('#cm-body', m); if (body) body.innerHTML = catsSectionsHTML() + '<p class="note">Нажмите на раздел или категорию, чтобы переименовать, сменить стикер, перенести в другой раздел или удалить.</p>'; };
+  draw();
+  document.addEventListener('catsChanged', draw);
+  m._onClose = () => { document.removeEventListener('catsChanged', draw); render(); };
+  bindActs(m, {
+    close: () => closeModal(m),
+    editSec: el => openSectionForm(secOf(el.dataset.id), draw),
+    addSec: () => openSectionForm(null, draw),
+    editCat: el => openCatForm(S.categories.find(c => c.id === el.dataset.id), draw),
+    addCat: () => openCatForm(null, draw)
+  });
 }
 
 /* ---------- разделы ---------- */
