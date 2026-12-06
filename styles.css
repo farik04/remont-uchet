@@ -287,10 +287,8 @@ select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/
 .cat-hint{font-size:12px;color:var(--muted);margin:8px 4px 0}
 .cat-edit-bar{position:sticky;top:-14px;z-index:3;display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--accent-soft);border-radius:12px;padding:9px 12px;margin-bottom:8px;font-size:13px}
 .cat-edit-bar .link{font-size:16px;white-space:nowrap}
-.catg.editing .cat{touch-action:none;animation:catWiggle .26s ease-in-out infinite;margin:6px 2px 0 6px}
-.catg.editing .cat:nth-child(2n){animation-delay:-.13s}
+.catg.editing .cat{touch-action:none;margin:6px 2px 0 6px}
 .catg.editing .cat.on{background:var(--card);color:var(--text)}
-@keyframes catWiggle{0%,100%{transform:rotate(-1.6deg)}50%{transform:rotate(1.6deg)}}
 .cat-x{position:absolute;top:-8px;left:-8px;width:22px;height:22px;border-radius:11px;background:#6e6e73;color:#fff;font-size:16px;font-weight:600;line-height:21px;text-align:center;box-shadow:0 1px 3px rgba(0,0,0,.3)}
 .cat-empty{font-size:13px;color:var(--muted);padding:9px 6px;border:1.5px dashed var(--line);border-radius:14px;width:100%;text-align:center}
 .cat-sec.drop-over{background:var(--accent-soft);box-shadow:inset 0 0 0 2px var(--accent)}
